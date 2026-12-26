@@ -1,0 +1,42 @@
+BEEPER MONTEREY
+Gets Beeper Desktop 4.3.113 working on Intel Macs with macOS 12 (Monterey).
+Unofficial. Not made or supported by Beeper or Automattic. Use at your own risk.
+
+INSTALL
+1. Quit Beeper if it's open.
+2. Drag "Beeper Monterey" to Applications.
+3. Right-click it there, choose Open, then Open again. You only do this the first
+   time. It isn't signed with a paid Apple developer account, so a double-click
+   gets blocked.
+4. From then on, open "Beeper Monterey" instead of Beeper.
+
+WHAT IT DOES EACH TIME YOU OPEN IT
+- Installs the official Beeper 4.3.113 from Beeper's server if you don't have it.
+  Beeper itself is never modified. A different version already in Applications is
+  moved to a "Beeper-app-backup" folder in your home folder.
+- Clears the download mark that can make Beeper delete itself.
+- Blocks updates, because newer versions need macOS 13. This adds one line to
+  /etc/hosts, and your Mac asks for your password.
+- Checks Beeper's database if Beeper is closed. If it's damaged, it asks before
+  repairing it, and backs up the original first.
+- Shows newer stickers and media that 4.3.113 can't open (grey boxes), if you
+  allow it.
+
+ABOUT STICKERS AND YOUR LOGIN
+The sticker helper reads your Beeper login and the files' keys on your Mac. It
+sends the login only to Beeper's own server, to download those files. It opens
+Beeper's databases read-only, and never logs your login, keys or messages. Its
+source code is in the "Source" folder. If you said no and want to be asked again,
+delete the file "stickers" in ~/Library/Application Support/Beeper Monterey
+
+GOOD TO KNOW
+- NEVER share a "Beeper-database-backup" folder. It contains your private keys.
+- 4.3.113 is an old version, so it gets no security updates.
+- Some older messages may stay locked.
+- If a newer Beeper already upgraded your data, it stops without changing it.
+- Don't re-sign Beeper with codesign. It can no longer read its saved recovery code.
+- Log: ~/Library/Logs/Beeper Monterey.log
+
+TO UNDO IT
+Drag "Beeper Monterey" to the Trash. To allow updates again, run this in Terminal:
+sudo sed -i.backup '/^0\.0\.0\.0 beeper-desktop\.download\.beeper\.com$/d' /etc/hosts

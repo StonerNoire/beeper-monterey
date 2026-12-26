@@ -1,0 +1,90 @@
+#!/bin/bash
+# Beeper Monterey: applies the fixes, then opens the official Beeper 4.3.113, which it never modifies.
+# Unofficial. Not made by Beeper or Automattic.
+set -u
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+APPS="${BEEPER_APPS_DIR:-/Applications}"
+APP="$APPS/Beeper Desktop.app"
+HOSTS="${BEEPER_HOSTS:-/etc/hosts}"
+FIX="$RES/beeper-monterey-fix.sh"
+HOST=beeper-desktop.download.beeper.com
+SUP="$HOME/Library/Application Support/Beeper Monterey"
+LOG="$HOME/Library/Logs/Beeper Monterey.log"
+umask 077
+mkdir -p "$SUP" "$HOME/Library/Logs"
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
+
+# Text goes in as arguments, never as script code.
+ask() { # ask "text" "button": succeeds only if that button is clicked
+  [ "$(osascript -e 'on run argv' -e 'activate' -e 'button returned of (display dialog (item 1 of argv) with title "Beeper Monterey" buttons {"Not now", item 2 of argv} default button 2)' -e 'end run' "$1" "$2" 2>/dev/null)" = "$2" ]
+}
+tell_user() { osascript -e 'on run argv' -e 'activate' -e 'display dialog (item 1 of argv) with title "Beeper Monterey" buttons {"OK"} default button 1' -e 'end run' "$1" >/dev/null 2>&1; }
+notify() { osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Beeper Monterey"' -e 'end run' "$1" >/dev/null 2>&1; }
+fail() { log "FAILED: $1"; tell_user "$1"; exit 1; }
+admin() { osascript -e 'on run argv' -e 'do shell script (item 1 of argv) with administrator privileges' -e 'end run' "$1" >/dev/null 2>&1; }
+blocked() { grep -Eq "^[^#]*beeper-desktop\.download\.beeper\.com" "$HOSTS" 2>/dev/null; }
+right_version() { grep -A1 '<key>CFBundleShortVersionString</key>' "$APP/Contents/Info.plist" 2>/dev/null | grep -q '<string>4\.3\.113</string>'; }
+running() { pgrep -f "Beeper Desktop.app/Contents/MacOS/Beeper Desktop" >/dev/null 2>&1; }
+run_fix() { bash "$FIX" "$1" > "$SUP/last-$1.txt" 2>&1; code=$?; cat "$SUP/last-$1.txt" >> "$LOG"; return $code; }
+reason() { grep '^STOPPED' "$SUP/last-$1.txt" | tail -1; }
+# "set -m" gives the helper its own process group, so macOS doesn't stop it when this launcher ends.
+start_helper() { pkill -f "Beeper Monterey/beeper-media-helper watch"; ( set -m; nohup "$HELPER" watch >> "$LOG" 2>&1 < /dev/null & ) }
+
+[ "$(uname -m)" = x86_64 ] || fail "This is for Intel Macs only."
+case "$(sw_vers -productVersion)" in 12.*) ;; *) fail "This is for macOS 12 (Monterey) only." ;; esac
+log "Opened"
+
+# Run the helper from a plain copy, so this app can be moved while Beeper is open.
+HELPER="$SUP/beeper-media-helper"
+if ! cmp -s "$RES/beeper-media-helper" "$HELPER"; then
+  cat "$RES/beeper-media-helper" > "$HELPER.new" && chmod 700 "$HELPER.new" && mv -f "$HELPER.new" "$HELPER" || fail "Could not set up the helper."
+fi
+
+# 1. The right version of Beeper
+if ! right_version; then
+  if running; then ask "Beeper needs to close to install 4.3.113, the last version for macOS 12." "Continue" || exit 0; fi
+  if blocked; then
+    ask "Beeper 4.3.113 needs to be installed, but its download server is blocked on this Mac. Your Mac will ask for your password to allow it." "Continue" || exit 0
+    admin "/usr/bin/sed -i.beeper-backup '/^0\\.0\\.0\\.0[[:space:]]*beeper-desktop\\.download\\.beeper\\.com[[:space:]]*\$/d' '$HOSTS'"
+    blocked && fail "Beeper's download server is still blocked, so Beeper can't be installed."
+  fi
+  notify "Installing Beeper 4.3.113. This can take a few minutes."
+  run_fix install || fail "Beeper could not be installed. $(reason install)"
+  JUST_OPENED=1
+fi
+
+# 2. The download mark that made Beeper delete itself. Only cleared on Beeper's own signed app.
+if xattr -lr "$APP" 2>/dev/null | grep -q com.apple.quarantine; then
+  codesign --verify --deep --strict "$APP" 2>/dev/null && codesign -dv "$APP" 2>&1 | grep -q '^TeamIdentifier=PZYM8XX95Q$' ||
+    fail "The Beeper app is damaged or altered. Move it to the Trash, then open Beeper Monterey again."
+  xattr -dr com.apple.quarantine "$APP" 2>/dev/null
+  log "Cleared the download mark"
+fi
+
+# 3. Updates
+if ! blocked; then
+  if ask "Beeper updates need to be blocked, because newer versions don't run on macOS 12. Your Mac will ask for your password." "Block updates"; then
+    admin "/usr/bin/printf '\\n0.0.0.0 $HOST\\n' >> '$HOSTS'"
+    if blocked; then log "Updates blocked"; else tell_user "Updates were not blocked. You'll be asked again next time."; fi
+  fi
+fi
+
+# 4. The database, only while Beeper is closed
+if ! running; then
+  STATE="$("$HELPER" check 2>> "$LOG")"; log "Database: ${STATE:-could not be checked}"
+  if [ "$STATE" = DAMAGED ] && ask "Beeper's database is damaged, which can stop messages from syncing or sending. Repair it now? The original is backed up first." "Repair"; then
+    notify "Repairing the database. Beeper will open when it's done."
+    if run_fix repair; then tell_user "The database was repaired."
+    else tell_user "The repair didn't pass its safety checks, so your database was left as it was. $(reason repair)"; fi
+  fi
+fi
+
+# 5. Beeper, plus the helper that unlocks newer stickers
+[ -n "${JUST_OPENED:-}" ] || open "$APP" || fail "Beeper could not be opened."
+# Asked once. To be asked again, delete the "stickers" file in ~/Library/Application Support/Beeper Monterey
+if [ ! -f "$SUP/stickers" ]; then
+  if ask "Show newer stickers and media? Beeper 4.3.113 can't open them by itself. To do this, a helper reads your Beeper login and the files' keys on this Mac. It sends the login only to Beeper's own server, to download those files." "Allow"
+  then echo yes > "$SUP/stickers"; else echo no > "$SUP/stickers"; fi
+fi
+[ "$(cat "$SUP/stickers")" = yes ] && start_helper
+log "Beeper opened"
